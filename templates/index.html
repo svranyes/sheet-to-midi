@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sheet Music → MIDI</title>
+  <script src="https://cdn.jsdelivr.net/combine/npm/tone@14,npm/@magenta/music@1.23.1/es6/core.js,npm/html-midi-player@1.5.0"></script>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -24,8 +25,34 @@
       border-radius: 16px;
       padding: 2.5rem;
       width: 100%;
-      max-width: 560px;
+      max-width: 700px;
       box-shadow: 0 8px 40px rgba(0,0,0,0.5);
+    }
+
+    /* MIDI player */
+    .player-wrap {
+      margin-top: 1.25rem;
+      background: #13131c;
+      border: 1px solid #2a2a3c;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    midi-player {
+      display: block;
+      width: 100%;
+      --player-background-color: #13131c;
+      --player-button-color: #a78bfa;
+      --player-color: #e8e8f0;
+      --player-link-color: #a78bfa;
+      --player-loading-indicator-color: #7c3aed;
+    }
+    midi-visualizer {
+      display: block;
+      width: 100%;
+      height: 120px;
+      --visualizer-background-color: #0f0f13;
+      --visualizer-note-color-1: #7c3aed;
+      --visualizer-note-color-2: #3b82f6;
     }
 
     h1 {
@@ -298,14 +325,19 @@
       finishProgress();
       resultBox.className = "result success visible";
       resultLabel.textContent = "Done!";
+      const midiUrl = `/download/${jobId}`;
       resultBody.innerHTML = `
         <div class="meta">
           <span>Conversion time: <b>${fmtSeconds(data.elapsed)}</b></span>
           <span>Playback length: <b>${data.duration != null ? fmtSeconds(data.duration) : "unknown"}</b></span>
           <span>Output file: <b>${escHtml(data.midi_path)}</b></span>
         </div>
+        <div class="player-wrap">
+          <midi-player src="${midiUrl}" sound-font visualizer="#midi-viz"></midi-player>
+          <midi-visualizer id="midi-viz" type="piano-roll" src="${midiUrl}"></midi-visualizer>
+        </div>
         <div class="dl-row">
-          <a class="download-btn" href="/download/${jobId}">⬇ Download MIDI</a>
+          <a class="download-btn" href="${midiUrl}">⬇ Download MIDI</a>
           ${data.md_path ? `<a class="download-btn notes-btn" href="/notes/${jobId}">⬇ Download Notes (MD)</a>` : ""}
         </div>`;
     }
