@@ -62,28 +62,32 @@ def _run_job(job_id: str, input_path: Path):
         job["status"] = f"Recognising page {i+1} of {len(image_paths)}…"
         page_out = out_dir / f"page_{i+1}"
         page_out.mkdir(parents=True, exist_ok=True)
-        try:
-            result = subprocess.run(
-                [AUDIVERIS, "-batch", "-export", "-output", str(page_out), str(img_path)],
-                capture_output=True, text=True, timeout=600,
-            )
-            candidates = sorted(
-                list(page_out.glob("*.mxl")) +
-                list(page_out.glob("*.musicxml")) +
-                list(page_out.glob("*.xml"))
-            )
-            if not candidates:
-                stderr_tail = result.stderr[-1500:] if result.stderr else "(no stderr)"
-                raise FileNotFoundError(
-                    f"Audiveris produced no output.\nReturn code: {result.returncode}\n{stderr_tail}"
+        for attempt in range(1, 3):  # retry once on timeout (JVM cold-start hang)
+            try:
+                result = subprocess.run(
+                    [AUDIVERIS, "-batch", "-export", "-output", str(page_out), str(img_path)],
+                    capture_output=True, text=True, timeout=600,
                 )
-            xml_paths.extend(candidates)
-        except subprocess.TimeoutExpired:
-            _fail(job, f"Audiveris page {i+1}", TimeoutError(f"Audiveris timed out after 600s on page {i+1}"))
-            return
-        except Exception as exc:
-            _fail(job, f"Audiveris page {i+1}", exc)
-            return
+                candidates = sorted(
+                    list(page_out.glob("*.mxl")) +
+                    list(page_out.glob("*.musicxml")) +
+                    list(page_out.glob("*.xml"))
+                )
+                if not candidates:
+                    stderr_tail = result.stderr[-1500:] if result.stderr else "(no stderr)"
+                    raise FileNotFoundError(
+                        f"Audiveris produced no output.\nReturn code: {result.returncode}\n{stderr_tail}"
+                    )
+                xml_paths.extend(candidates)
+                break
+            except subprocess.TimeoutExpired:
+                if attempt == 2:
+                    _fail(job, f"Audiveris page {i+1}", TimeoutError(f"Audiveris timed out twice on page {i+1}"))
+                    return
+                job["status"] = f"Page {i+1} timed out, retrying…"
+            except Exception as exc:
+                _fail(job, f"Audiveris page {i+1}", exc)
+                return
 
     # --- Step 3: Parse and merge all MXL files ---
     job["status"] = "Parsing score…"
@@ -109,7 +113,9 @@ def _run_job(job_id: str, input_path: Path):
                         continue
                     target = score.parts[part_idx]
                     for el in extra_part.flat.notesAndRests:
-                        target.insert(page_offset + el.offset, copy.deepcopy(el))
+                        new_el = copy.deepcopy(el)
+                        new_el.activeSite = None
+                        target.insert(page_offset + el.offset, new_el)
                 page_offset += extra.duration.quarterLength
     except Exception as exc:
         _fail(job, "Score parsing", exc)
