@@ -4,9 +4,10 @@ import uuid
 import shutil
 import subprocess
 import threading
+import traceback
 import time
 from pathlib import Path
-from flask import Flask, render_template, request, jsonify, send_file, url_for
+from flask import Flask, render_template, request, jsonify, send_file
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB
@@ -16,11 +17,20 @@ UPLOAD_DIR = BASE_DIR / "uploads"
 OUTPUT_DIR = BASE_DIR / "outputs"
 ALLOWED_EXTS = {".png", ".jpg", ".jpeg", ".pdf"}
 
-# Track job status in memory (sufficient for local single-user tool)
 jobs: dict[str, dict] = {}
 
-
 AUDIVERIS = "/Applications/Audiveris.app/Contents/MacOS/Audiveris"
+
+
+def _fail(job: dict, step: str, exc: Exception, extra: str = ""):
+    tb = traceback.format_exc()
+    msg = f"[{step}] {type(exc).__name__}: {exc}"
+    if extra:
+        msg += f"\n\n{extra}"
+    msg += f"\n\nTraceback:\n{tb}"
+    job["status"] = "error"
+    job["error"] = msg
+    print(msg, flush=True)
 
 
 def _run_job(job_id: str, input_path: Path):
@@ -28,8 +38,8 @@ def _run_job(job_id: str, input_path: Path):
     out_dir = OUTPUT_DIR / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # --- Step 1: Collect input pages ---
     try:
-        # --- Step 1: Collect input pages ---
         if input_path.suffix.lower() == ".pdf":
             job["status"] = "Converting PDF pages to images…"
             from pdf2image import convert_from_path
@@ -41,32 +51,54 @@ def _run_job(job_id: str, input_path: Path):
                 image_paths.append(p)
         else:
             image_paths = [input_path]
+    except Exception as exc:
+        _fail(job, "PDF→image", exc)
+        return
 
-        # --- Step 2: Run Audiveris on each page ---
-        xml_paths = []
-        for i, img_path in enumerate(image_paths):
-            job["status"] = f"Recognising page {i+1} of {len(image_paths)}…"
-            page_out = out_dir / f"page_{i+1}"
-            page_out.mkdir(parents=True, exist_ok=True)
+    # --- Step 2: Run Audiveris on each page ---
+    # Each page may produce multiple MXL files (movements); collect all of them.
+    xml_paths = []
+    for i, img_path in enumerate(image_paths):
+        job["status"] = f"Recognising page {i+1} of {len(image_paths)}…"
+        page_out = out_dir / f"page_{i+1}"
+        page_out.mkdir(parents=True, exist_ok=True)
+        try:
             result = subprocess.run(
                 [AUDIVERIS, "-batch", "-export", "-output", str(page_out), str(img_path)],
                 capture_output=True, text=True, timeout=600,
             )
-            candidates = list(page_out.glob("*.mxl")) + list(page_out.glob("*.musicxml")) + list(page_out.glob("*.xml"))
+            candidates = sorted(
+                list(page_out.glob("*.mxl")) +
+                list(page_out.glob("*.musicxml")) +
+                list(page_out.glob("*.xml"))
+            )
             if not candidates:
+                stderr_tail = result.stderr[-1500:] if result.stderr else "(no stderr)"
                 raise FileNotFoundError(
-                    f"Audiveris produced no MusicXML for page {i+1}.\n{result.stderr[-1000:]}"
+                    f"Audiveris produced no output.\nReturn code: {result.returncode}\n{stderr_tail}"
                 )
-            xml_paths.append(candidates[0])
+            xml_paths.extend(candidates)
+        except subprocess.TimeoutExpired:
+            _fail(job, f"Audiveris page {i+1}", TimeoutError(f"Audiveris timed out after 600s on page {i+1}"))
+            return
+        except Exception as exc:
+            _fail(job, f"Audiveris page {i+1}", exc)
+            return
 
-        # --- Step 3: Parse MusicXML (merge pages if needed) and write notes markdown ---
-        job["status"] = "Extracting notes…"
+    # --- Step 3: Parse and merge all MXL files ---
+    job["status"] = "Parsing score…"
+    try:
         import music21
         import copy
 
-        scores = [music21.converter.parse(str(x)) for x in xml_paths]
-        if len(scores) == 1:
+        scores = []
+        for x in xml_paths:
+            try:
+                scores.append(music21.converter.parse(str(x)))
+            except Exception as exc:
+                raise RuntimeError(f"Failed to parse {x.name}: {exc}") from exc
 
+        if len(scores) == 1:
             score = scores[0]
         else:
             score = scores[0]
@@ -79,9 +111,15 @@ def _run_job(job_id: str, input_path: Path):
                     for el in extra_part.flat.notesAndRests:
                         target.insert(page_offset + el.offset, copy.deepcopy(el))
                 page_offset += extra.duration.quarterLength
+    except Exception as exc:
+        _fail(job, "Score parsing", exc)
+        return
+
+    # --- Step 4: Write notes markdown ---
+    job["status"] = "Extracting notes…"
+    try:
         safe_stem = job.get("safe_stem", job_id)
         md_path = UPLOAD_DIR / f"{safe_stem}.md"
-
         lines = [f"# Detected Notes: {safe_stem}\n"]
         for part_idx, part in enumerate(score.parts):
             part_name = part.partName or f"Part {part_idx + 1}"
@@ -100,35 +138,38 @@ def _run_job(job_id: str, input_path: Path):
                     lines.append(f"| {measure} | {beat} | {pitches} | {dur} | {octaves} |")
                 else:
                     lines.append(f"| {measure} | {beat} | {el.pitch.name} | {dur} | {el.pitch.octave} |")
-
         md_path.write_text("\n".join(lines))
         job["md_path"] = md_path.name
+    except Exception as exc:
+        _fail(job, "Notes markdown", exc)
+        return
 
-        # --- Step 4: MusicXML → MIDI ---
-        job["status"] = "Converting to MIDI…"
+    # --- Step 5: MusicXML → MIDI ---
+    job["status"] = "Converting to MIDI…"
+    try:
         midi_path = UPLOAD_DIR / f"{safe_stem}.mid"
         score.write("midi", fp=str(midi_path))
-
-        elapsed = time.time() - job["started_at"]
-        try:
-            duration = score.seconds
-            if not duration or duration != duration:  # zero or NaN — no tempo marking
-                tempos = score.flat.getElementsByClass("MetronomeMark")
-                bpm = tempos[0].number if tempos else 72
-                duration = score.duration.quarterLength / bpm * 60
-            duration = round(duration)
-        except Exception:
-            duration = None
-
-        job["status"] = "done"
-        job["midi"] = str(midi_path)
-        job["filename"] = midi_path.name
-        job["elapsed"] = round(elapsed)
-        job["duration"] = duration
-
     except Exception as exc:
-        job["status"] = "error"
-        job["error"] = str(exc)
+        _fail(job, "MIDI export", exc)
+        return
+
+    # --- Done ---
+    elapsed = time.time() - job["started_at"]
+    try:
+        duration = score.seconds
+        if not duration or duration != duration:
+            tempos = score.flat.getElementsByClass("MetronomeMark")
+            bpm = tempos[0].number if tempos else 72
+            duration = score.duration.quarterLength / bpm * 60
+        duration = round(duration)
+    except Exception:
+        duration = None
+
+    job["status"] = "done"
+    job["midi"] = str(midi_path)
+    job["filename"] = midi_path.name
+    job["elapsed"] = round(elapsed)
+    job["duration"] = duration
 
 
 @app.route("/")
@@ -147,7 +188,6 @@ def convert():
     if suffix not in ALLOWED_EXTS:
         return jsonify(error=f"Unsupported file type '{suffix}'. Use PNG, JPG, or PDF."), 400
 
-    # Sanitize: strip directory components and collapse any path traversal
     safe_stem = Path(original_path.name).stem
     safe_stem = "".join(c for c in safe_stem if c.isalnum() or c in "-_ ()") or "upload"
 
@@ -157,8 +197,7 @@ def convert():
     f.save(str(upload_path))
 
     jobs[job_id] = {"status": "Queued…", "midi": None, "error": None, "started_at": time.time(), "safe_stem": safe_stem}
-    t = threading.Thread(target=_run_job, args=(job_id, upload_path), daemon=True)
-    t.start()
+    threading.Thread(target=_run_job, args=(job_id, upload_path), daemon=True).start()
 
     return jsonify(job_id=job_id)
 
