@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sheet Music → MIDI</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0f0f13;
+      color: #e8e8f0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem;
+    }
+
+    .card {
+      background: #1a1a24;
+      border: 1px solid #2e2e42;
+      border-radius: 16px;
+      padding: 2.5rem;
+      width: 100%;
+      max-width: 560px;
+      box-shadow: 0 8px 40px rgba(0,0,0,0.5);
+    }
+
+    h1 {
+      font-size: 1.5rem;
+      font-weight: 600;
+      margin-bottom: 0.4rem;
+      background: linear-gradient(90deg, #a78bfa, #60a5fa);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .subtitle {
+      font-size: 0.875rem;
+      color: #6b6b8a;
+      margin-bottom: 2rem;
+    }
+
+    /* Drop zone */
+    .drop-zone {
+      border: 2px dashed #3a3a56;
+      border-radius: 12px;
+      padding: 2.5rem 1.5rem;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+      position: relative;
+    }
+    .drop-zone:hover, .drop-zone.over {
+      border-color: #7c3aed;
+      background: rgba(124, 58, 237, 0.07);
+    }
+    .drop-zone input[type="file"] {
+      position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%;
+    }
+    .drop-zone .icon { font-size: 2.5rem; margin-bottom: 0.75rem; }
+    .drop-zone p { font-size: 0.9rem; color: #8888a8; line-height: 1.5; }
+    .drop-zone .accent { color: #a78bfa; font-weight: 500; }
+    .file-name {
+      margin-top: 1rem;
+      font-size: 0.85rem;
+      color: #a0a0c0;
+      min-height: 1.2rem;
+    }
+
+    /* Button */
+    .btn {
+      display: block;
+      width: 100%;
+      margin-top: 1.5rem;
+      padding: 0.85rem;
+      border: none;
+      border-radius: 10px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      background: linear-gradient(135deg, #7c3aed, #3b82f6);
+      color: #fff;
+      transition: opacity 0.2s, transform 0.1s;
+    }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn:not(:disabled):hover { opacity: 0.9; }
+    .btn:not(:disabled):active { transform: scale(0.98); }
+
+    /* Progress */
+    .progress-wrap {
+      margin-top: 1.5rem;
+      display: none;
+    }
+    .progress-wrap.visible { display: block; }
+    .progress-bar-bg {
+      background: #2e2e42;
+      border-radius: 99px;
+      height: 6px;
+      overflow: hidden;
+      margin-bottom: 0.6rem;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #7c3aed, #3b82f6);
+      border-radius: 99px;
+      transition: width 0.4s ease;
+    }
+    .status-text {
+      font-size: 0.83rem;
+      color: #8888a8;
+    }
+
+    /* Result */
+    .result {
+      margin-top: 1.5rem;
+      padding: 1rem 1.25rem;
+      border-radius: 10px;
+      display: none;
+    }
+    .result.visible { display: block; }
+    .result.success {
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+    .result.error-box {
+      background: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+    }
+    .result .label { font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.4rem; }
+    .result.success .label { color: #34d399; }
+    .result.error-box .label { color: #f87171; }
+    .result pre {
+      font-size: 0.78rem;
+      color: #aaa;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 120px;
+      overflow: auto;
+    }
+
+    .meta {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      margin-bottom: 0.75rem;
+      font-size: 0.85rem;
+      color: #c0c0d8;
+    }
+    .meta .midi-path {
+      font-family: monospace;
+      font-size: 0.75rem;
+      color: #6b9aaa;
+      word-break: break-all;
+    }
+
+    .dl-row {
+      display: flex;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .notes-btn {
+      background: #0ea5e9;
+    }
+
+    .download-btn {
+      display: inline-block;
+      margin-top: 0.75rem;
+      padding: 0.55rem 1.2rem;
+      background: #10b981;
+      color: #fff;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: opacity 0.2s;
+    }
+    .download-btn:hover { opacity: 0.85; }
+
+    .tips {
+      margin-top: 2rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid #2a2a3c;
+    }
+    .tips h3 { font-size: 0.8rem; font-weight: 600; color: #5a5a7a; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 0.6rem; }
+    .tips ul { list-style: none; }
+    .tips li { font-size: 0.82rem; color: #6b6b8a; padding: 0.2rem 0; }
+    .tips li::before { content: "→ "; color: #5a4fa0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Sheet Music → MIDI</h1>
+    <p class="subtitle">Upload a piano score (image or PDF) and download the MIDI</p>
+
+    <div class="drop-zone" id="dropZone">
+      <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.pdf" />
+      <div class="icon">🎼</div>
+      <p><span class="accent">Click to choose</span> or drag &amp; drop<br/>PNG · JPG · PDF</p>
+    </div>
+    <p class="file-name" id="fileName"></p>
+
+    <button class="btn" id="convertBtn" disabled>Convert to MIDI</button>
+
+    <div class="progress-wrap" id="progressWrap">
+      <div class="progress-bar-bg"><div class="progress-bar" id="progressBar"></div></div>
+      <p class="status-text" id="statusText">Starting…</p>
+    </div>
+
+    <div class="result" id="resultBox">
+      <p class="label" id="resultLabel"></p>
+      <div id="resultBody"></div>
+    </div>
+
+    <div class="tips">
+      <h3>Tips for best results</h3>
+      <ul>
+        <li>Use a clean, high-contrast scan (≥200 DPI)</li>
+        <li>Avoid handwritten scores — printed works best</li>
+        <li>One system per image gives highest accuracy</li>
+        <li>Multi-page PDFs are merged automatically</li>
+      </ul>
+    </div>
+  </div>
+
+  <script>
+    const dropZone = document.getElementById("dropZone");
+    const fileInput = document.getElementById("fileInput");
+    const fileNameEl = document.getElementById("fileName");
+    const convertBtn = document.getElementById("convertBtn");
+    const progressWrap = document.getElementById("progressWrap");
+    const progressBar = document.getElementById("progressBar");
+    const statusText = document.getElementById("statusText");
+    const resultBox = document.getElementById("resultBox");
+    const resultLabel = document.getElementById("resultLabel");
+    const resultBody = document.getElementById("resultBody");
+
+    let selectedFile = null;
+
+    // Drag-and-drop
+    dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("over"); });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("over"));
+    dropZone.addEventListener("drop", e => {
+      e.preventDefault();
+      dropZone.classList.remove("over");
+      const file = e.dataTransfer.files[0];
+      if (file) setFile(file);
+    });
+
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files[0]) setFile(fileInput.files[0]);
+    });
+
+    function setFile(f) {
+      selectedFile = f;
+      fileNameEl.textContent = f.name;
+      convertBtn.disabled = false;
+      hideResult();
+    }
+
+    // Animated progress bar (indeterminate feel)
+    let progressInterval = null;
+    function startProgress() {
+      progressWrap.classList.add("visible");
+      let pct = 5;
+      progressBar.style.width = pct + "%";
+      progressInterval = setInterval(() => {
+        if (pct < 85) { pct += (85 - pct) * 0.04; }
+        progressBar.style.width = pct + "%";
+      }, 400);
+    }
+    function finishProgress() {
+      clearInterval(progressInterval);
+      progressBar.style.width = "100%";
+    }
+    function hideProgress() {
+      progressWrap.classList.remove("visible");
+      progressBar.style.width = "0%";
+      clearInterval(progressInterval);
+    }
+
+    function hideResult() {
+      resultBox.className = "result";
+      resultLabel.textContent = "";
+      resultBody.innerHTML = "";
+    }
+
+    function fmtSeconds(s) {
+      if (s < 60) return `${s}s`;
+      return `${Math.floor(s/60)}m ${s%60}s`;
+    }
+
+    function showSuccess(jobId, data) {
+      finishProgress();
+      resultBox.className = "result success visible";
+      resultLabel.textContent = "Done!";
+      resultBody.innerHTML = `
+        <div class="meta">
+          <span>Conversion time: <b>${fmtSeconds(data.elapsed)}</b></span>
+          <span>Playback length: <b>${data.duration != null ? fmtSeconds(data.duration) : "unknown"}</b></span>
+          <span>Output file: <b>${escHtml(data.midi_path)}</b></span>
+        </div>
+        <div class="dl-row">
+          <a class="download-btn" href="/download/${jobId}">⬇ Download MIDI</a>
+          ${data.md_path ? `<a class="download-btn notes-btn" href="/notes/${jobId}">⬇ Download Notes (MD)</a>` : ""}
+        </div>`;
+    }
+
+    function showError(msg) {
+      finishProgress();
+      resultBox.className = "result error-box visible";
+      resultLabel.textContent = "Conversion failed";
+      resultBody.innerHTML = `<pre>${escHtml(msg)}</pre>`;
+    }
+
+    function escHtml(s) {
+      return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+    }
+
+    convertBtn.addEventListener("click", async () => {
+      if (!selectedFile) return;
+
+      convertBtn.disabled = true;
+      hideResult();
+      startProgress();
+      statusText.textContent = "Uploading…";
+
+      const fd = new FormData();
+      fd.append("file", selectedFile);
+
+      async function fetchJSON(url, opts) {
+        const res = await fetch(url, opts);
+        const text = await res.text();
+        let data;
+        try { data = JSON.parse(text); } catch { throw new Error(`Server error (${res.status})`); }
+        if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+        return data;
+      }
+
+      let jobId;
+      try {
+        const data = await fetchJSON("/convert", { method: "POST", body: fd });
+        jobId = data.job_id;
+      } catch(e) {
+        hideProgress();
+        showError(e.message);
+        convertBtn.disabled = false;
+        return;
+      }
+
+      // Poll for status
+      const poll = setInterval(async () => {
+        try {
+          const data = await fetchJSON(`/status/${jobId}`);
+          statusText.textContent = data.status;
+
+          if (data.status === "done") {
+            clearInterval(poll);
+            showSuccess(jobId, data);
+            convertBtn.disabled = false;
+          } else if (data.status === "error") {
+            clearInterval(poll);
+            showError(data.error || "Unknown error");
+            convertBtn.disabled = false;
+          }
+        } catch(e) {
+          // transient network error — keep polling
+          console.warn("Status poll error:", e.message);
+        }
+      }, 1500);
+    });
+  </script>
+</body>
+</html>
